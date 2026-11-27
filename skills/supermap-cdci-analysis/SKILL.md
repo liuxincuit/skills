@@ -19,8 +19,8 @@ description: |
 ### 方法 1: 直接运行 Node.js 脚本（推荐）
 
 ```bash
-# 进入 skill 目录
-cd ~/.claude/skills/supermap-cdci-analysis/scripts
+# 进入本技能目录下的 scripts（与本 SKILL.md 同级）
+cd <本技能目录>/scripts
 
 # 执行分析脚本
 node analyze-build.js "<TeamCity URL>"
@@ -38,7 +38,7 @@ node analyze-build.js "http://cdci.ispeco.com:90/buildConfiguration/ICloudNative
 使用 `--raw` 参数获取原始构建数据，由 Claude 进行智能分析：
 
 ```bash
-cd ~/.claude/skills/supermap-cdci-analysis/scripts
+cd <本技能目录>/scripts
 node analyze-build.js "<TeamCity URL>" --raw
 ```
 
