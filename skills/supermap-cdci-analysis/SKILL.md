@@ -157,6 +157,42 @@ node cve-report.js "http://ci.iserver.com:90/buildConfiguration/IServer_Distribu
 - **Base URL**: TeamCity 服务器地址（如 `http://cdci.ispeco.com:90`）
 - **Build Type ID**: 构建配置 ID
 
+#### 补充：URL 末段数字是 build id，不是 build number
+
+URL 形如 `.../buildConfiguration/<buildTypeId>/<数字>` 时，`<数字>` 是 **build id**。
+
+`analyze-build.js` 内部用 `builds?locator=buildType:<id>,count:N` 只查**最近的** N 个构建，历史构建会报
+`{"error":"未找到构建记录，该构建配置可能从未运行过"}`，这个报错不可信。按以下顺序降级：
+
+1. 直接用 id 查：`/app/rest/builds/id:{数字}?fields=...`
+2. 用 buildType 查最近构建：`/app/rest/builds?locator=buildType:{buildTypeId},count:5`
+3. 两者都失败，才判定该构建不存在或无权限
+
+```bash
+curl -s --noproxy '*' \
+  -H "Authorization: Bearer $SUPERMAP_CI_TOKEN" \
+  -H "Accept: application/json" \
+  "http://ci.iserver.com:90/app/rest/builds/id:5426475?fields=id,buildTypeId,number,status,state,statusText,branchName,finishDate"
+```
+
+识别方法：返回的 `id` 与 URL 末段一致，`number` 是另一个值（如 `16248`）。
+
+拿到 id 后下载完整日志（`analyze-build.js --raw` 拿不到时同样走这里）：
+
+```bash
+curl -s --noproxy '*' -H "Authorization: Bearer $SUPERMAP_CI_TOKEN" \
+  "http://ci.iserver.com:90/downloadBuildLog.html?buildId=<id>" -o build.log
+```
+
+> 内网环境用 `curl` 时若出现 403，加 `--noproxy '*'` 绕开 squid 代理。
+
+获取构建包含的提交（判断是否本次改动导致失败）：
+
+```bash
+curl -s --noproxy '*' -H "Authorization: Bearer $SUPERMAP_CI_TOKEN" \
+  "http://ci.iserver.com:90/app/rest/changes?locator=build:(id:<id>)&fields=change(username,comment,date)"
+```
+
 ### Step 2: 认证方式检测与环境变量选择
 
 根据 CI 服务器地址自动选择环境变量：

@@ -148,6 +148,94 @@ curl -u "${SUPERMAP_SONAR_TOKEN}:" \
 - http://sonar.ispeco.com:9001/dashboard?id=com.supermap.cloud:ispeco-dashboard-api&pullRequest=3099
 ```
 
+## 进阶：覆盖率门禁专项分析
+
+质量门里 `new_coverage` 失败是最常见的情况。不要直接假设是当前 PR 的改动导致，按下面四步查。
+
+### 1. 先确认新代码口径（判断责任归属）
+
+```bash
+curl -s -u "${SUPERMAP_SONAR_TOKEN}:" \
+  "http://sonar.ispeco.com:9001/api/new_code_periods/show?project={projectKey}&pullRequest={pr}"
+```
+
+返回 `{"type":"NUMBER_OF_DAYS","value":"7"}` 表示新代码按「最近 7 天」统计。
+
+**坑**：若 CI 构建日志出现 `SCM Publisher is disabled`，Sonar 拿不到提交日期，会退化为「自上次分析以来变化的文件」。此时**已合入 master 的他人改动也会被计入这个 PR 的新代码**。
+
+实测案例：PR 相对 master 只有 1 个提交，但 Sonar 统计 `new_lines = 3281`，其中 86% 的分母来自他人已合入的其它需求改动。正确结论应是「本次改动只贡献 1 行未覆盖」，而不是「本次改动导致门禁失败」。
+
+判断方法 —— 先按文件列出待覆盖行，再对照 git 确认每个文件的来源提交：
+
+```bash
+curl -s -u "${SUPERMAP_SONAR_TOKEN}:" \
+  "http://sonar.ispeco.com:9001/api/measures/component_tree?component={projectKey}&pullRequest={pr}&metricKeys=new_coverage,new_uncovered_lines,new_lines_to_cover&strategy=leaves&qualifiers=FIL&ps=100"
+```
+
+```bash
+git log --oneline -2 -- <文件路径>   # 区分「我的改动」与「他人已合入的改动」
+```
+
+### 2. 覆盖率要按「行 + 分支条件」加权算
+
+Sonar 的 `new_coverage` **不是行覆盖率**：
+
+```
+new_coverage = (covered_lines + covered_conditions) / (lines_to_cover + conditions_to_cover)
+             = ((new_lines_to_cover - new_uncovered_lines)
+                + (new_conditions_to_cover - new_uncovered_conditions))
+               / (new_lines_to_cover + new_conditions_to_cover)
+```
+
+只看 `new_line_coverage` 会误判过线。实测：
+
+| 指标 | 值 |
+|---|---|
+| `new_line_coverage` | 81.1% |
+| `new_branch_coverage` | 75.0% |
+| **`new_coverage`** | **78.9%**（阈值 79%，未通过） |
+
+一次查全部所需指标：
+
+```bash
+curl -s -u "${SUPERMAP_SONAR_TOKEN}:" \
+  "http://sonar.ispeco.com:9001/api/measures/component?component={projectKey}&pullRequest={pr}&metricKeys=new_line_coverage,new_branch_coverage,new_coverage,new_lines_to_cover,new_uncovered_lines,new_conditions_to_cover,new_uncovered_conditions"
+```
+
+估算补多少才能过线：
+
+```
+目标覆盖率 = errorThreshold / 100       # 从 project_status 的 conditions 里取
+需要补的单元数 = ceil(目标 × (lines_to_cover + conditions_to_cover) - 已覆盖单元数)
+```
+
+实测：553/701 = 78.89%；补 1 行 → 554/701 = 79.03%（余量仅 0.03%）；补 1 行 + 删 1 个不可达条件 → 554/700 = 79.14%。
+
+余量低于 0.2% 时不要只补 1 行，换覆盖率最弱的文件多补几行。
+
+### 3. 定位到具体哪一行未覆盖
+
+```bash
+# key = {projectKey}:{文件相对路径}，整体 URL 编码
+curl -s -u "${SUPERMAP_SONAR_TOKEN}:" \
+  "http://sonar.ispeco.com:9001/api/sources/lines?key={编码后的key}&from={起始行}&to={结束行}&pullRequest={pr}"
+```
+
+返回里每行有 `lineHits`，`lineHits = 0` 或缺失即为未覆盖。`code` 字段带 HTML 高亮标签，不是纯源码。
+
+### 4. API 参数速查
+
+| 用途 | 端点 | 注意 |
+|---|---|---|
+| 质量门状态 | `/api/qualitygates/project_status?projectKey={k}&pullRequest={n}` | 返回 `conditions` 数组，逐条看 `status` |
+| 项目级度量 | `/api/measures/component?component={k}&metricKeys=...` | — |
+| 文件级度量 | `/api/measures/component_tree?component={k}&qualifiers=FIL&strategy=leaves&ps=100` | `qualifiers` 只接受 `UTS`/`FIL`/`DIR`/`TRK`，传 `FILE` 报错 |
+| 行级覆盖 | `/api/sources/lines?key={含文件路径的完整 key}&pullRequest={n}` | **必须用 `key`**；用 `component=` 报 `The 'key' parameter is missing` |
+| 新代码口径 | `/api/new_code_periods/show?project={k}&pullRequest={n}` | — |
+| PR 列表 | `/api/project_pull_requests/list?project={k}` | 能看到 `branch -> base` |
+
+本地用 jacoco 复现时：报告在 `target/site/jacoco-ut/jacoco.xml`，`mvn test -P jacoco` 生成。解析 `<line nr="68" mi="0" ci="2"/>`，`mi` 是未覆盖指令数、`ci` 是已覆盖指令数，`mi=0 && ci>0` 才算已覆盖；`mb`/`cb` 是未覆盖/已覆盖分支数。
+
 ## 平台兼容性
 
 自动检测当前平台并提供对应命令：
